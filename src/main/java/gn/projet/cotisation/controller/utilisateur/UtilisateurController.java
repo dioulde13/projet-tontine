@@ -1,6 +1,8 @@
 package gn.projet.cotisation.controller.utilisateur;
 
+import gn.projet.cotisation.dto.mapper.UtilisateurMapper; // conversion Utilisateur -> UtilisateurResponseDTO
 import gn.projet.cotisation.dto.mapper.VillageMapper; // conversion Village -> VillageResponseDTO
+import gn.projet.cotisation.dto.utilisateurs.UpdateMonProfilRequestDTO; // DTO reçu du client pour l'auto-modification du profil
 import gn.projet.cotisation.dto.utilisateurs.UpdateUtilisateurRequestDTO; // DTO reçu du client
 import gn.projet.cotisation.dto.utilisateurs.UtilisateurResponseDTO; // DTO renvoyé au client
 import gn.projet.cotisation.dto.villages.VillageResponseDTO;
@@ -47,6 +49,15 @@ public class UtilisateurController {
         return utilisateurService.findById(id); // 404 auto si UtilisateurNotFoundException est levée
     }
 
+    // GET /api/utilisateurs/moi -> SON PROPRE profil, déduit du token JWT. Remplace l'ancien usage
+    // frontend consistant à appeler GET /api/utilisateurs (TOUTE la liste) puis filtrer côté client sur
+    // son propre téléphone — ce qui exposait l'annuaire complet (noms, téléphones, rôles, villages de
+    // tout le monde) à n'importe quel membre/président connecté juste pour charger sa propre session.
+    @GetMapping("/moi")
+    public UtilisateurResponseDTO monProfil(@AuthenticationPrincipal CustomUserDetails userDetails) {
+        return UtilisateurMapper.toResponseDto(userDetails.getUtilisateur());
+    }
+
     // GET /api/utilisateurs/moi/villages -> "la page intermédiaire" : les villages que gère
     // le PRESIDENT actuellement connecté (déduits du token JWT, pas d'un id dans l'URL).
     @GetMapping("/moi/villages")
@@ -59,22 +70,38 @@ public class UtilisateurController {
                 .toList();
     }
 
+    // PUT /api/utilisateurs/moi -> modifie SON PROPRE profil (nom/prenom/telephone/mot de passe),
+    // jamais celui d'un autre id de l'URL : l'identité vient exclusivement du token JWT, exactement
+    // comme GET /api/utilisateurs/moi/villages ci-dessus.
+    @PutMapping("/moi")
+    public UtilisateurResponseDTO updateMonProfil(
+            @Valid @RequestBody UpdateMonProfilRequestDTO dto,
+            @AuthenticationPrincipal CustomUserDetails userDetails
+    ) {
+        return utilisateurService.updateMonProfil(userDetails.getUtilisateur(), dto);
+    }
+
     // POST /api/utilisateurs -> 409 automatique si le téléphone est déjà pris
     @PostMapping
     public UtilisateurResponseDTO create(@Valid @RequestBody UpdateUtilisateurRequestDTO dto) { // corps JSON -> DTO
         return utilisateurService.create(dto); // renvoie l'utilisateur créé (sans motDePasse)
     }
 
-    // PUT /api/utilisateurs/{id}
+    // PUT /api/utilisateurs/{id} -> un ADMIN peut modifier n'importe qui ; un PRESIDENT seulement un
+    // membre d'un village qu'il gère (voir UtilisateurServiceImpl.verifierPresidentGereCeMembre).
     @PutMapping("/{id}")
-    public UtilisateurResponseDTO update(@PathVariable Long id, @Valid @RequestBody UpdateUtilisateurRequestDTO dto) {
-        return utilisateurService.update(id, dto); // id depuis l'URL, nouvelles valeurs depuis le corps JSON
+    public UtilisateurResponseDTO update(
+            @PathVariable Long id,
+            @Valid @RequestBody UpdateUtilisateurRequestDTO dto,
+            @AuthenticationPrincipal CustomUserDetails userDetails
+    ) {
+        return utilisateurService.update(id, dto, userDetails.getUtilisateur());
     }
 
-    // DELETE /api/utilisateurs/{id}
+    // DELETE /api/utilisateurs/{id} -> même restriction que update() ci-dessus.
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT) // 204 : succès, rien à renvoyer
-    public void delete(@PathVariable Long id) {
-        utilisateurService.delete(id); // succès -> 204 ; id absent -> exception -> 404 via le handler global
+    public void delete(@PathVariable Long id, @AuthenticationPrincipal CustomUserDetails userDetails) {
+        utilisateurService.delete(id, userDetails.getUtilisateur()); // succès -> 204 ; id absent -> exception -> 404
     }
 }

@@ -14,7 +14,9 @@ import gn.projet.cotisation.exception.reunion.ReunionNotFoundException;
 import gn.projet.cotisation.exception.role.RoleNotFoundException;
 import gn.projet.cotisation.exception.typemouvementcaisse.TypeMouvementCaisseDejaExistantException;
 import gn.projet.cotisation.exception.typemouvementcaisse.TypeMouvementCaisseNotFoundException;
+import gn.projet.cotisation.exception.utilisateur.MotDePasseActuelIncorrectException;
 import gn.projet.cotisation.exception.utilisateur.TelephoneDejaUtiliseException;
+import gn.projet.cotisation.exception.utilisateur.UtilisateurNonGereException;
 import gn.projet.cotisation.exception.utilisateur.UtilisateurNotFoundException;
 import gn.projet.cotisation.exception.utilisateur.UtilisateurSansVillageException;
 import gn.projet.cotisation.exception.village.VillageAccessDeniedException;
@@ -151,12 +153,27 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.FORBIDDEN, ex.getMessage(), request);
     }
 
+    // Même logique que VillageAccessDeniedException ci-dessus, mais pour un président qui tente de
+    // modifier/supprimer un utilisateur qui n'est pas membre d'un village qu'il gère.
+    @ExceptionHandler(UtilisateurNonGereException.class)
+    public ResponseEntity<ErrorResponse> handleUtilisateurNonGere(UtilisateurNonGereException ex, WebRequest request) {
+        return build(HttpStatus.FORBIDDEN, ex.getMessage(), request);
+    }
+
     // 409 Conflict : la requête est valide, mais elle entre en conflit avec l'état actuel des données
     // (ici, un numéro de téléphone déjà pris) — c'est le code HTTP fait pour ce cas précis, contrairement
     // au 400 Bad Request qui signifierait "ta requête elle-même est mal formée".
     @ExceptionHandler(TelephoneDejaUtiliseException.class)
     public ResponseEntity<ErrorResponse> handleTelephoneDejaUtilise(TelephoneDejaUtiliseException ex, WebRequest request) {
         return build(HttpStatus.CONFLICT, ex.getMessage(), request);
+    }
+
+    // 400 Bad Request : la requête de changement de mot de passe est mal formée (mauvais mot de passe
+    // actuel fourni) — pas un problème d'identité (401) ni de droits (403), l'utilisateur est bien
+    // authentifié et modifie bien son propre compte.
+    @ExceptionHandler(MotDePasseActuelIncorrectException.class)
+    public ResponseEntity<ErrorResponse> handleMotDePasseActuelIncorrect(MotDePasseActuelIncorrectException ex, WebRequest request) {
+        return build(HttpStatus.BAD_REQUEST, ex.getMessage(), request);
     }
 
     // Déclenché quand AuthController.login() appelle authenticationManager.authenticate() avec un numéro

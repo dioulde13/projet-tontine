@@ -103,16 +103,63 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         // login : seule la méthode POST est publique sur cette route
                         .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
-                        // inscription : seule la création (POST) est publique ; lister/modifier/supprimer
-                        // des utilisateurs reste protégé par "anyRequest().authenticated()" plus bas
-                        .requestMatchers(HttpMethod.POST, "/api/utilisateurs").permitAll()
                         // documentation Swagger accessible sans authentification, pratique en développement
                         .requestMatchers(
                                 "/swagger-ui.html",
                                 "/swagger-ui/**",
-                                "/v3/api-docs/**",
-                                "/api/roles/**"
+                                "/v3/api-docs/**"
                         ).permitAll()
+                        // auto-consultation/modification de SON PROPRE profil : accessible à tout
+                        // utilisateur connecté, quel que soit son rôle (ADMIN, PRESIDENT, MEMBRE).
+                        // Les deux formes ("/moi" et "/moi/...") sont listées explicitement plutôt que de
+                        // compter sur "/moi/**" seul pour couvrir le chemin exact sans segment final.
+                        .requestMatchers("/api/utilisateurs/moi", "/api/utilisateurs/moi/**").authenticated()
+                        // Création d'un compte avec un rôle arbitraire (roleIds choisi par l'appelant) :
+                        // était "permitAll" avant cette règle — n'importe qui, non authentifié, pouvait
+                        // créer un compte ADMIN en devinant/énumérant un id de rôle. Réservé à l'ADMIN.
+                        .requestMatchers(HttpMethod.POST, "/api/utilisateurs").hasRole("ADMIN")
+                        // Lister tous les utilisateurs ou en consulter un par id : réservé à l'ADMIN (avant
+                        // cette règle, n'importe quel membre/président connecté pouvait réclamer l'annuaire
+                        // complet — noms, téléphones, rôles, villages de tout le monde — via GET /api/utilisateurs ;
+                        // désormais chaque utilisateur consulte SON PROPRE profil via GET /api/utilisateurs/moi
+                        // ci-dessus, voir UtilisateurController.monProfil() et auth.ts côté frontend).
+                        // PUT/DELETE sur /api/utilisateurs/{id} restent eux à "anyRequest().authenticated()"
+                        // plus bas : le président les utilise légitimement pour éditer/supprimer les membres
+                        // DE SON village (membre-form-dialog côté frontend) — mais UtilisateurServiceImpl
+                        // vérifie désormais explicitement que la cible appartient bien à un village que
+                        // l'appelant gère (sauf s'il est ADMIN), voir verifierPresidentGereCeMembre().
+                        .requestMatchers(HttpMethod.GET, "/api/utilisateurs", "/api/utilisateurs/*").hasRole("ADMIN")
+                        // Gestion CRUD des rôles eux-mêmes (créer/renommer/supprimer un rôle) : était
+                        // entièrement "permitAll" avant cette règle (même GET), pas juste non-protégée par
+                        // rôle — n'importe qui, non authentifié, pouvait modifier la table des rôles.
+                        .requestMatchers("/api/roles/**").hasRole("ADMIN")
+                        // Gestion CRUD des villages eux-mêmes (créer/modifier/supprimer un village, en lister
+                        // la liste globale) : réservée à l'ADMIN — seules les pages admin/villages, admin/presidents
+                        // et admin/membres appellent VillageService côté frontend. Les sous-ressources d'UN
+                        // village précis (/api/villages/{id}/membres, /dashboard, /configuration, /reunions...)
+                        // ne sont PAS concernées par ce motif à un seul segment : elles restent accessibles au
+                        // président, protégées individuellement par VillageAccessService (vérifie que ce
+                        // village fait bien partie de villagesGeres de l'appelant).
+                        // Le trésorier a une vision globale (tous les villages, pas seulement les siens,
+                        // il n'en gère structurellement aucun) : il peut donc aussi LISTER/CONSULTER les
+                        // villages eux-mêmes, pour choisir dans lequel agir. Règle plus spécifique (GET
+                        // seulement) placée AVANT la règle générale ADMIN-only ci-dessous, qui reste elle
+                        // seule responsable de POST/PUT/DELETE sur /api/villages.
+                        .requestMatchers(HttpMethod.GET, "/api/villages", "/api/villages/*").hasAnyRole("ADMIN", "TRESORIER")
+                        .requestMatchers("/api/villages", "/api/villages/*").hasRole("ADMIN")
+                        // Tableau de bord ADMIN : aucune restriction de rôle n'existait avant cette règle,
+                        // malgré son nom — n'importe quel utilisateur authentifié pouvait l'appeler.
+                        .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                        // Nouveau paiement / nouvelle pénalité manuelle / générer un reçu / nouvelle dépense :
+                        // réservés EXCLUSIVEMENT au trésorier, même le président (qui gère pourtant le reste
+                        // de son village : membres, réunions, configuration) ne peut plus les créer — seule
+                        // la CRÉATION (POST) est concernée ; consulter ces listes reste ouvert à tous (géré
+                        // par VillageAccessServiceImpl : son propre village pour un président, tout pour un
+                        // trésorier/admin).
+                        .requestMatchers(HttpMethod.POST, "/api/villages/*/paiements").hasRole("TRESORIER")
+                        .requestMatchers(HttpMethod.POST, "/api/villages/*/penalites").hasRole("TRESORIER")
+                        .requestMatchers(HttpMethod.POST, "/api/villages/*/recus").hasRole("TRESORIER")
+                        .requestMatchers(HttpMethod.POST, "/api/villages/*/depenses").hasRole("TRESORIER")
                         // absolument tout le reste exige d'être authentifié (avec un token JWT valide)
                         .anyRequest().authenticated()
                 )

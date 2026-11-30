@@ -53,6 +53,9 @@ dependencies {
 	testImplementation 'org.springframework.boot:spring-boot-starter-data-jpa-test'
 	// Dépendances de test pour les contrôleurs web (MockMvc, etc.)
 	testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
+	// @WithMockUser / SecurityMockMvcRequestPostProcessors : simuler un utilisateur authentifié dans les
+	// tests MockMvc sans fabriquer un vrai JWT (nécessaire depuis que certaines routes exigent ROLE_ADMIN)
+	testImplementation 'org.springframework.security:spring-security-test'
 	// Lombok disponible aussi dans le code de test
 	testCompileOnly 'org.projectlombok:lombok'
 	// Moteur qui exécute réellement les tests JUnit 5

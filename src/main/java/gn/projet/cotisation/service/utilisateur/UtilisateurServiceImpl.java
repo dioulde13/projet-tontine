@@ -2,13 +2,16 @@ package gn.projet.cotisation.service.utilisateur;
 
 import gn.projet.cotisation.dto.mapper.UtilisateurMapper; // conversion Entité -> DTO
 import gn.projet.cotisation.dto.utilisateurs.CreateMembreRequestDTO; // DTO d'entrée pour créer un membre
+import gn.projet.cotisation.dto.utilisateurs.UpdateMonProfilRequestDTO; // DTO d'entrée pour l'auto-modification du profil
 import gn.projet.cotisation.dto.utilisateurs.UpdateUtilisateurRequestDTO; // DTO d'entrée
 import gn.projet.cotisation.dto.utilisateurs.UtilisateurResponseDTO; // DTO de sortie
 import gn.projet.cotisation.entity.Role; // entité JPA Role (pour les rôles attribués)
 import gn.projet.cotisation.entity.Utilisateur; // entité JPA Utilisateur
 import gn.projet.cotisation.entity.Village; // entité JPA Village (pour village / villagesGeres)
 import gn.projet.cotisation.exception.role.RoleNotFoundException; // levée si le rôle MEMBRE n'existe pas
+import gn.projet.cotisation.exception.utilisateur.MotDePasseActuelIncorrectException; // levée si le mot de passe actuel fourni ne correspond pas
 import gn.projet.cotisation.exception.utilisateur.TelephoneDejaUtiliseException; // levée si téléphone déjà pris
+import gn.projet.cotisation.exception.utilisateur.UtilisateurNonGereException; // levée si un président modifie/supprime un utilisateur hors de ses villages gérés
 import gn.projet.cotisation.exception.utilisateur.UtilisateurNotFoundException; // levée si id absent
 import gn.projet.cotisation.exception.village.VillageNotFoundException; // levée si villageId invalide
 import gn.projet.cotisation.repository.role.RoleRepository; // pour résoudre les roleIds en entités Role
@@ -29,6 +32,9 @@ public class UtilisateurServiceImpl implements UtilisateurService {
 
     // Nom du rôle attribué automatiquement par createMembre() — jamais choisi par le client
     private static final String ROLE_MEMBRE = "MEMBRE";
+    // Utilisé par update()/delete() pour distinguer un ADMIN (accès total) d'un PRESIDENT (restreint
+    // aux membres de ses propres villages gérés, voir verifierPresidentGereCeMembre()).
+    private static final String ROLE_ADMIN = "ADMIN";
 
     private final UtilisateurRepository utilisateurRepository; // accès CRUD sur les utilisateurs
     // Nécessaire pour retrouver les Role existants à partir des roleIds envoyés dans le DTO de requête
@@ -95,9 +101,16 @@ public class UtilisateurServiceImpl implements UtilisateurService {
     }
 
     @Override
-    public UtilisateurResponseDTO update(Long id, UpdateUtilisateurRequestDTO dto) {
+    public UtilisateurResponseDTO update(Long id, UpdateUtilisateurRequestDTO dto, Utilisateur appelant) {
         Utilisateur utilisateur = utilisateurRepository.findById(id) // charge l'utilisateur à modifier
                 .orElseThrow(() -> new UtilisateurNotFoundException(id)); // stoppe ici si l'id n'existe pas
+
+        boolean estAdmin = aLeRole(appelant, ROLE_ADMIN);
+        if (!estAdmin) {
+            // Un président ne peut modifier qu'un membre d'un village qu'il gère (sinon 403) — un ADMIN
+            // n'est jamais concerné par cette restriction.
+            verifierPresidentGereCeMembre(appelant, utilisateur);
+        }
 
         checkTelephoneDisponible(dto.telephone(), id); // id = exclure CET utilisateur du contrôle d'unicité
 
@@ -113,9 +126,14 @@ public class UtilisateurServiceImpl implements UtilisateurService {
         } else if (dto.motDePasse() != null) {
             utilisateur.setMotDePasse(passwordEncoder.encode(dto.motDePasse())); // sinon, mot de passe choisi explicitement
         }
-        utilisateur.setRoles(resolveRoles(dto.roleIds())); // remplace entièrement l'ensemble de rôles
-        utilisateur.setVillage(resolveVillage(dto.villageId())); // remplace le village d'appartenance
-        utilisateur.setVillagesGeres(resolveVillages(dto.villagesGeresIds())); // remplace les villages gérés
+        // Rôles/village/villages gérés : réservés à l'ADMIN. Un président a beau renvoyer ces champs
+        // inchangés dans son dto (voir membre-form-dialog côté frontend), on ne lui fait PAS confiance
+        // ici — structurellement impossible pour lui de les modifier, quoi que contienne dto.
+        if (estAdmin) {
+            utilisateur.setRoles(resolveRoles(dto.roleIds())); // remplace entièrement l'ensemble de rôles
+            utilisateur.setVillage(resolveVillage(dto.villageId())); // remplace le village d'appartenance
+            utilisateur.setVillagesGeres(resolveVillages(dto.villagesGeresIds())); // remplace les villages gérés
+        }
         return UtilisateurMapper.toResponseDto(utilisateurRepository.save(utilisateur)); // UPDATE, puis DTO
     }
 
@@ -167,11 +185,71 @@ public class UtilisateurServiceImpl implements UtilisateurService {
     }
 
     @Override
-    public void delete(Long id) {
-        if (!utilisateurRepository.existsById(id)) { // vérifie juste l'existence, sans charger l'entité
-            throw new UtilisateurNotFoundException(id); // rien à supprimer
+    public UtilisateurResponseDTO updateMonProfil(Utilisateur connecte, UpdateMonProfilRequestDTO dto) {
+        // Recharge l'entité depuis la base plutôt que d'enregistrer "connecte" tel quel : cet objet vient
+        // du token JWT (via CustomUserDetails), on veut repartir d'un état frais et géré par JPA.
+        Utilisateur utilisateur = utilisateurRepository.findById(connecte.getId())
+                .orElseThrow(() -> new UtilisateurNotFoundException(connecte.getId()));
+
+        checkTelephoneDisponible(dto.telephone(), utilisateur.getId());
+
+        // Même règle que update() : le téléphone sert aussi de mot de passe de secours, le changer
+        // revient donc à changer le mot de passe -> exige la même confirmation que nouveauMotDePasse.
+        boolean telephoneChange = !dto.telephone().equals(utilisateur.getTelephone());
+        boolean changeMotDePasse = telephoneChange || dto.nouveauMotDePasse() != null;
+
+        if (changeMotDePasse) {
+            if (dto.motDePasseActuel() == null
+                    || !passwordEncoder.matches(dto.motDePasseActuel(), utilisateur.getMotDePasse())) {
+                throw new MotDePasseActuelIncorrectException();
+            }
         }
-        utilisateurRepository.deleteById(id); // DELETE en base
+
+        utilisateur.setNom(dto.nom());
+        utilisateur.setPrenom(dto.prenom());
+        utilisateur.setTelephone(dto.telephone());
+        if (telephoneChange) {
+            utilisateur.setMotDePasse(passwordEncoder.encode(dto.telephone()));
+        } else if (dto.nouveauMotDePasse() != null) {
+            utilisateur.setMotDePasse(passwordEncoder.encode(dto.nouveauMotDePasse()));
+        }
+        // Volontairement AUCUNE touche aux rôles/village/villagesGeres ici : contrairement à update()
+        // (réservé à l'ADMIN), ce chemin est accessible à n'importe quel utilisateur authentifié sur
+        // SON PROPRE compte, donc structurellement incapable de les modifier, quoi que contienne dto.
+        return UtilisateurMapper.toResponseDto(utilisateurRepository.save(utilisateur));
+    }
+
+    @Override
+    public void delete(Long id, Utilisateur appelant) {
+        // On charge l'entité complète (plutôt que existsById + deleteById comme avant) : il faut son
+        // village pour la vérification d'accès ci-dessous si l'appelant n'est pas ADMIN.
+        Utilisateur utilisateur = utilisateurRepository.findById(id)
+                .orElseThrow(() -> new UtilisateurNotFoundException(id));
+
+        if (!aLeRole(appelant, ROLE_ADMIN)) {
+            verifierPresidentGereCeMembre(appelant, utilisateur);
+        }
+
+        utilisateurRepository.delete(utilisateur);
+    }
+
+    // true si "utilisateur" porte le rôle "nomRole" (ex: "ADMIN") — même convention que
+    // DashboardServiceImpl.aLeRole(), dupliquée ici plutôt que mutualisée pour éviter un couplage
+    // entre deux services qui n'ont sinon rien en commun.
+    private boolean aLeRole(Utilisateur utilisateur, String nomRole) {
+        return utilisateur.getRoles().stream().anyMatch(r -> r.getNom().equals(nomRole));
+    }
+
+    // Un PRESIDENT ne peut modifier/supprimer QUE les membres d'un village qu'il gère (jamais un autre
+    // président, un admin, ou le membre d'un village qu'il ne gère pas) — appelée uniquement quand
+    // l'appelant n'est PAS ADMIN (voir update()/delete()).
+    private void verifierPresidentGereCeMembre(Utilisateur appelant, Utilisateur cible) {
+        boolean estMembreDunVillageGere = cible.getVillage() != null
+                && appelant.getVillagesGeres().stream()
+                        .anyMatch(v -> v.getId().equals(cible.getVillage().getId()));
+        if (!estMembreDunVillageGere) {
+            throw new UtilisateurNonGereException();
+        }
     }
 
     // Vérifie que le téléphone n'est pas déjà pris par UN AUTRE utilisateur.
