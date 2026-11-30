@@ -140,12 +140,6 @@ public class SecurityConfig {
                         // ne sont PAS concernées par ce motif à un seul segment : elles restent accessibles au
                         // président, protégées individuellement par VillageAccessService (vérifie que ce
                         // village fait bien partie de villagesGeres de l'appelant).
-                        // Le trésorier a une vision globale (tous les villages, pas seulement les siens,
-                        // il n'en gère structurellement aucun) : il peut donc aussi LISTER/CONSULTER les
-                        // villages eux-mêmes, pour choisir dans lequel agir. Règle plus spécifique (GET
-                        // seulement) placée AVANT la règle générale ADMIN-only ci-dessous, qui reste elle
-                        // seule responsable de POST/PUT/DELETE sur /api/villages.
-                        .requestMatchers(HttpMethod.GET, "/api/villages", "/api/villages/*").hasAnyRole("ADMIN", "TRESORIER")
                         .requestMatchers("/api/villages", "/api/villages/*").hasRole("ADMIN")
                         // Tableau de bord ADMIN : aucune restriction de rôle n'existait avant cette règle,
                         // malgré son nom — n'importe quel utilisateur authentifié pouvait l'appeler.
@@ -153,9 +147,9 @@ public class SecurityConfig {
                         // Nouveau paiement / nouvelle pénalité manuelle / générer un reçu / nouvelle dépense :
                         // réservés EXCLUSIVEMENT au trésorier, même le président (qui gère pourtant le reste
                         // de son village : membres, réunions, configuration) ne peut plus les créer — seule
-                        // la CRÉATION (POST) est concernée ; consulter ces listes reste ouvert à tous (géré
-                        // par VillageAccessServiceImpl : son propre village pour un président, tout pour un
-                        // trésorier/admin).
+                        // la CRÉATION (POST) est concernée ; consulter ces listes reste ouvert à tous ceux qui
+                        // gèrent ce village précis, géré par VillageAccessServiceImpl (le trésorier est
+                        // assigné à des villages via villagesGeres exactement comme un président).
                         .requestMatchers(HttpMethod.POST, "/api/villages/*/paiements").hasRole("TRESORIER")
                         .requestMatchers(HttpMethod.POST, "/api/villages/*/penalites").hasRole("TRESORIER")
                         .requestMatchers(HttpMethod.POST, "/api/villages/*/recus").hasRole("TRESORIER")

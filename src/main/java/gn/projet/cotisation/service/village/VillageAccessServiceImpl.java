@@ -12,10 +12,6 @@ import org.springframework.stereotype.Service;
 @Service
 public class VillageAccessServiceImpl implements VillageAccessService {
 
-    // Le trésorier a une vision ET des droits globaux (tous les villages, pas seulement ceux qu'on
-    // lui assigne) : contrairement au président, il n'a pas de "villagesGeres" à vérifier ici.
-    private static final String ROLE_TRESORIER = "TRESORIER";
-
     private final VillageRepository villageRepository;
 
     public VillageAccessServiceImpl(VillageRepository villageRepository) {
@@ -33,11 +29,6 @@ public class VillageAccessServiceImpl implements VillageAccessService {
         Village village = villageRepository.findById(villageId)
                 .orElseThrow(() -> new VillageNotFoundException(villageId));
 
-        if (aLeRole(president, ROLE_TRESORIER)) {
-            // Accès global : pas de vérification d'appartenance à villagesGeres.
-            return village;
-        }
-
         // au moins un village de villagesGeres doit porter cet id
         boolean gereParCePresident = president.getVillagesGeres().stream()
                 .anyMatch(v -> v.getId().equals(villageId));
@@ -52,9 +43,5 @@ public class VillageAccessServiceImpl implements VillageAccessService {
         }
 
         return village;
-    }
-
-    private boolean aLeRole(Utilisateur utilisateur, String nomRole) {
-        return utilisateur.getRoles().stream().anyMatch(r -> r.getNom().equals(nomRole));
     }
 }
